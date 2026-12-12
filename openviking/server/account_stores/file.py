@@ -247,10 +247,9 @@ class FileStore(AccountStore):
     async def _watch_store(self) -> None:
         try:
             last_signature = await self._compute_store_signature()
-            # Changes between load() and this task's first scheduling must not
-            # become the baseline for an older in-memory snapshot.
-            if self._read_only:
-                await self._reload()
+            # A write between load() and this first signature can already be
+            # part of the baseline while the in-memory snapshot is still old.
+            await self._reload()
         except Exception as exc:
             logger.info(
                 "Initial account store signature failed; watcher will retry",

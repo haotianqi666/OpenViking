@@ -1159,3 +1159,47 @@ async def test_watched_reader_observes_registration_and_deletion(manager_service
     finally:
         await reader.close()
         await writer.close()
+
+
+async def test_watched_writable_reader_catches_write_before_first_signature(
+    manager_service, monkeypatch
+):
+    writer = build_api_key_manager(root_key=ROOT_KEY, viking_fs=manager_service.viking_fs)
+    reader = build_api_key_manager(
+        root_key=ROOT_KEY,
+        viking_fs=manager_service.viking_fs,
+        account_store_watch_enabled=True,
+        account_store_watch_interval_seconds=0.01,
+    )
+    account = _uid()
+    first_signature = asyncio.Event()
+    resume_signature = asyncio.Event()
+    compute_signature = reader._store._compute_store_signature
+
+    async def signature_after_concurrent_write():
+        first_signature.set()
+        await resume_signature.wait()
+        return await compute_signature()
+
+    monkeypatch.setattr(reader._store, "_compute_store_signature", signature_after_concurrent_write)
+    try:
+        await writer.load()
+        await writer.create_account(account, "alice")
+        await reader.load()
+        await asyncio.wait_for(first_signature.wait(), timeout=2)
+        key = await writer.register_user(account, "bob")
+        resume_signature.set()
+
+        async def wait_for_new_key():
+            while True:
+                try:
+                    return await reader.resolve_identity(key)
+                except UnauthenticatedError:
+                    await asyncio.sleep(0.01)
+
+        identity = await asyncio.wait_for(wait_for_new_key(), timeout=1)
+        assert (identity.account_id, identity.user_id) == (account, "bob")
+    finally:
+        resume_signature.set()
+        await reader.close()
+        await writer.close()
